@@ -15,6 +15,7 @@
     <input id="search" placeholder="search filename…" autocomplete="off">
     <div class="bpm">BPM <input id="bpm" type="number" value="120" min="40" max="240" step="0.1"></div>
     <button class="btn ghost" id="tap" title="tap 2+ times to set tempo">Tap</button>
+    <div class="bpm" title="swing: how late every second 16th note lands · 50 = straight, 66 = triplet feel">SWING <input id="swing" type="number" value="50" min="50" max="75" step="1"></div>
     <button class="btn play" id="play">▶ Play</button>
     <label class="mvol" title="master volume">VOL <input type="range" id="master" min="0" max="100" value="80"></label>
     <span class="stat" id="stat">no folder loaded</span>
@@ -44,7 +45,9 @@
       <div id="fxpanel"></div>
       <div id="grid"></div>
       <div class="hint">Tip: click a track's name to browse the map for a new sample for it.
-        Toggle steps to build a pattern, hit Play.</div>
+        Toggle steps to build a pattern, hit Play.
+        Right-click or shift-click a step to accent it.
+        Your beat is saved in this browser as you go.</div>
     </div>
   </main>
 </div>
@@ -52,6 +55,7 @@
 <script src="js/util.js"></script>
 <script src="js/dsp.js"></script>
 <script src="js/audio.js"></script>
+<script src="js/store.js"></script>
 <script src="js/app.js"></script>
 <script src="js/export.js"></script>
 </body>

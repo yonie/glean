@@ -27,10 +27,16 @@ Waves Cosmos (not affiliated with or endorsed by either).
   library and stays put — folder/search just filter which dots show.
 - **Folder browser** — a real folder tree with breadcrumbs; works on any folder structure.
 - **Clickable legend** — toggle sound-types to filter the map by color.
-- **8-track step sequencer** — 16 steps, adjustable BPM, **tap tempo**, and a permanent
+- **8-track step sequencer** — 4 to 32 steps, adjustable BPM, **tap tempo**, **swing**,
+  **accents** (right-click or shift-click a step), and a permanent
   row of rotary knobs per track (VOL · PAN · FILT · RES · LOW · HIGH · PIT). Each lane is
   colored by its sample's sound. Live Web Audio playback.
-- **Load / swap** — click a track to browse the map and drop a new sound onto it.
+- **Load / swap / clear** — click a track to browse the map and drop a new sound onto it;
+  × empties a track.
+- **Remembers your work** — the current beat, samples included, is saved in the browser as
+  you go, and a folder you opened before is not analyzed again (only new or changed files).
+- **Export / import kits** — samples, knobs and pattern as one `.zip`.
+- **Bounce** — render 1 to 16 bars to WAV or 320 kbps MP3.
 
 ## Run it
 
@@ -64,7 +70,9 @@ app/                 the web app (no build step)
   js/util.js         shared state + helpers + colors
   js/dsp.js          FFT, timbre features, PCA  (pure, reusable)
   js/audio.js        decode/audition + per-track FX chain
+  js/store.js        autosave of the beat + remembered folder analysis (IndexedDB)
   js/app.js          UI: folder browser, map, sequencer, transport
+  js/export.js       kit export/import, bounce to WAV/MP3
 tools/               Python scripts to PREP/sort a sample library (see tools/README.md)
 scripts/shoot.mjs    Playwright harness that regenerates the screenshots
 docs/                screenshots + build notes
@@ -72,7 +80,7 @@ docs/                screenshots + build notes
 
 ## Roadmap
 
-- Pattern save/load and export (MIDI / audio).
+- MIDI export.
 - Optional t-SNE/UMAP projection and MFCC features.
 - Per-step parameter locks; more than 8 tracks.
 - File System Access API to re-read a folder without re-picking.

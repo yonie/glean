@@ -1,6 +1,6 @@
 "use strict";
 /* Kit export/import and bounce.
-   - Export kit: a .zip with every loaded sample plus kit.json (BPM, per-track knobs, steps,
+   - Export kit: a .zip with every loaded sample plus kit.json (BPM, swing, per-track knobs, steps, accents,
      and each sample's original path), so a kit moves to another machine intact.
    - Import kit: loads such a zip back into the drum machine.
    - Bounce: renders N bars of the pattern to a WAV, offline (faster than real time),
@@ -11,7 +11,7 @@ function saveBlob(blob,name){
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(()=>URL.revokeObjectURL(a.href),1000);
 }
-function flash(btn,msg){ const old=btn.innerHTML; btn.textContent=msg; setTimeout(()=>btn.innerHTML=old,1400); }
+function flash(btn,msg){ const old=btn.innerHTML; btn.textContent=msg; setTimeout(()=>btn.innerHTML=old,1400+40*msg.length); }
 // run a long operation with a spinner in its button; the button is locked meanwhile
 async function busy(btn,label,fn){
   if(btn.disabled) return; const old=btn.innerHTML; btn.disabled=true;
@@ -72,36 +72,60 @@ async function unzip(buf){                     // -> Map(name -> Uint8Array)
 
 /* ---------- kit export / import ---------- */
 const safeName=s=>s.replace(/[\\/:*?"<>|]+/g,"_");
+const KIT_FORMAT=2;                            // see AGENTS.md before touching the format
+// The beat as plain data, for kit.json and the autosave; the caller fills in the samples.
+// steps = the visible pattern, rest = steps kept beyond its end, accents = all of them.
+function kitState(){ const str=a=>a.map(on=>on?"x":".").join("");
+  return {glean:KIT_FORMAT,bpm:bpm(),steps:NS,swing:swing(),tracks:tracks.map((tr,t)=>({sample:null,fx:{...tr.fx},
+    steps:str(pattern[t].slice(0,NS)),rest:str(pattern[t].slice(NS)),accents:str(accents[t])}))}; }
+// Stored knobs over the defaults; anything that is not a number in the knob's range is not a setting.
+function readFX(fx){ const out=FXDEF(); fx=fx||{};
+  for(const p of KP){ const v=fx[p.key]; if(typeof v==="number"&&isFinite(v)) out[p.key]=Math.max(p.min,Math.min(p.max,v)); }
+  out.mute=!!fx.mute; return out; }
+// Put a kitState on the machine. sampleOf(track,t) gives {name,path,data}. Everything is decoded
+// before anything changes. Returns the numbers of the tracks whose sample could not be read.
+async function applyKit(kit,sampleOf){
+  const got=[], bad=[];
+  for(let t=0;t<NT;t++){ const k=kit.tracks[t]||{}; if(!k.sample) continue;
+    try{ const s=sampleOf(k,t), it={file:new File([s.data],s.name,{type:"audio/wav"}),name:s.name,path:s.path,segs:[s.name],cat:"KIT"};
+      const buffer=await getBuffer(it); analyze(it,buffer); got[t]={item:it,buffer,type:audioType(it)};
+    }catch(e){ console.error(e); bad.push(t+1); } }
+  const n=Math.max(MINS,Math.min(MAXS,Math.round(+kit.steps)||16));
+  for(let t=0;t<NT;t++){ const k=kit.tracks[t]||{}, tr=tracks[t];
+    tr.load++; tr.fx=readFX(k.fx); applyFX(t);
+    Object.assign(tr,got[t]||{item:null,buffer:null,type:null});
+    const st=String(k.steps||"").padEnd(n,".").slice(0,n)+String(k.rest||""), acc=String(k.accents||"");
+    for(let s=0;s<MAXS;s++){ pattern[t][s]=st[s]==="x"; accents[t][s]=pattern[t][s]&&acc[s]==="x"; } }
+  if(+kit.bpm) $("#bpm").value=Math.max(40,Math.min(240,+kit.bpm));
+  $("#swing").value=Math.max(50,Math.min(75,+kit.swing||50));
+  setSteps(n);                                 // redraws the grid
+  return bad;
+}
 async function exportKit(){
   if(!tracks.some(tr=>tr.item)) return "No samples loaded";
-  const entries=[], kit={glean:1,bpm:bpm(),steps:NS,tracks:[]};
-  for(let t=0;t<NT;t++){ const tr=tracks[t], steps=pattern[t].slice(0,NS).map(on=>on?"x":".").join("");
-    if(!tr.item){ kit.tracks.push({sample:null,fx:tr.fx,steps}); continue; }
-    const name=`samples/${t+1}-${safeName(tr.item.name)}`;
-    entries.push({name,data:new Uint8Array(await tr.item.file.arrayBuffer())});
-    kit.tracks.push({sample:name,path:tr.item.path,fx:tr.fx,steps});
+  const entries=[], kit=kitState(), its=tracks.map(tr=>tr.item);
+  for(let t=0;t<NT;t++){ const it=its[t]; if(!it) continue;
+    const name=`samples/${t+1}-${safeName(it.name)}`;
+    entries.push({name,data:new Uint8Array(await it.file.arrayBuffer())});
+    kit.tracks[t].sample=name; kit.tracks[t].path=it.path;
   }
   entries.unshift({name:"kit.json",data:new TextEncoder().encode(JSON.stringify(kit,null,2))});
   saveBlob(zipBlob(entries),`glean-kit-${bpmLabel()}bpm.zip`);
 }
+let imports=0;
 async function importKit(file){
   let files, kit;
   try{ files=await unzip(await file.arrayBuffer()); kit=JSON.parse(new TextDecoder().decode(files.get("kit.json"))); }
   catch(_){ return "Not a Glean kit"; }
   if(!kit||!Array.isArray(kit.tracks)) return "Not a Glean kit";
-  setSteps(+kit.steps||16);
-  for(let t=0;t<NT;t++){ const k=kit.tracks[t]||{}, tr=tracks[t];
-    tr.fx={...FXDEF(),...(k.fx||{})}; applyFX(t);
-    const st=String(k.steps||""); for(let s=0;s<MAXS;s++) pattern[t][s]=st[s]==="x";
-    const data=k.sample&&files.get(k.sample);
-    if(!data){ tr.item=null; tr.buffer=null; tr.type=null; continue; }
-    const fname=k.sample.split("/").pop().replace(/^\d+-/,"");
-    const f=new File([data],fname,{type:"audio/wav"});
-    await assignToTrack(t,{file:f,name:fname,path:`kit:${file.name}/${k.sample}`,segs:[fname],cat:"KIT"});
-  }
-  if(kit.bpm) $("#bpm").value=Math.max(40,Math.min(240,+kit.bpm)).toFixed(1);
-  buildGrid();
+  if(+kit.glean>KIT_FORMAT) return "Made by a newer Glean";
+  // every import gets its own path: kits often share file and sample names, and decoded audio is cached by path
+  const id=`kit:${Date.now()}-${++imports}:${file.name}/`;
+  const bad=await applyKit(kit,k=>({name:k.sample.split("/").pop().replace(/^\d+-/,""),path:id+k.sample,
+    data:files.get(k.sample)||(()=>{ throw new Error("missing in kit: "+k.sample); })()}));
+  if(bad.length) return `Loaded, but no readable sample for track ${bad.join(", ")}`;
 }
+function clearPattern(){ for(let t=0;t<NT;t++){ pattern[t].fill(false); accents[t].fill(false); } buildGrid(); }
 
 /* ---------- bounce ---------- */
 // A bar is one pass through the pattern: NS steps, each a 16th note.
@@ -125,7 +149,7 @@ async function renderPattern(bars){
     filter.connect(low); low.connect(high); high.connect(pan); pan.connect(gain); gain.connect(out);
     for(let s=0;s<nSteps;s++){ if(!pattern[t][s%NS]) continue;
       const src=oc.createBufferSource(); src.buffer=tr.buffer;
-      src.playbackRate.value=Math.pow(2,f.pitch/12); src.connect(filter); src.start(s*stepDur); }
+      src.playbackRate.value=Math.pow(2,f.pitch/12); hit(oc,src,filter,accents[t][s%NS]); src.start(s*stepDur+swingDelay(s,stepDur)); }
   }
   return oc.startRendering();
 }
@@ -179,6 +203,7 @@ const ICON={
   save:'<path d="M12 3v12M7 10l5 5 5-5M4 19h16"/>',
   more:'<circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/>',
   pkgOut:'<path d="M21 8l-9-5-9 5v8l9 5 9-5z"/><path d="M3 8l9 5 9-5M12 13v8"/>',
+  clear:'<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>',
   pkgIn:'<path d="M4 14v5h16v-5"/><path d="M12 3v11M7 9l5 5 5-5"/>',
   steps:'<rect x="2" y="8" width="4" height="8" rx="1"/><rect x="7.3" y="8" width="4" height="8" rx="1"/><rect x="12.6" y="8" width="4" height="8" rx="1"/><rect x="18" y="8" width="4" height="8" rx="1"/>',
 };
@@ -204,6 +229,7 @@ $("#fxpanel").insertAdjacentHTML("beforeend",`<span class="outx">
     <div class="panel menu" id="kitMenu" hidden>
       <div class="mi row">${icon("steps")}<span><b>Steps</b><small>Pattern length</small></span>
         <span class="stepper"><button id="stepDn" title="fewer steps">−</button><input id="stepN" type="number" title="${MINS} to ${MAXS} steps" min="${MINS}" max="${MAXS}"><button id="stepUp" title="more steps">+</button></span></div>
+      <button class="mi" id="patClear">${icon("clear")}<span><b>Clear pattern</b><small>All steps; samples and knobs stay</small></span></button>
       <div class="sep"></div>
       <button class="mi" id="kitSave">${icon("pkgOut")}<span><b>Export kit</b><small>Samples + pattern as one .zip</small></span></button>
       <button class="mi" id="kitLoad">${icon("pkgIn")}<span><b>Import kit…</b><small>Load a kit .zip</small></span></button>
@@ -211,7 +237,8 @@ $("#fxpanel").insertAdjacentHTML("beforeend",`<span class="outx">
   <input type="file" id="kitFile" accept=".zip" hidden></span>`);
 
 function openPanel(id){ for(const p of $$(".outx .panel")) p.hidden=p.id!==id||!p.hidden; if(id==="bouncePanel") showBars(); }
-function closePanels(){ for(const p of $$(".outx .panel")) if(!p.querySelector(":disabled")) p.hidden=true; }
+// a panel stays open while something in it is working
+function closePanels(){ for(const p of $$(".outx .panel")) if(!p.querySelector(".spin")) p.hidden=true; }
 function showBars(){
   for(const b of $$("#barSeg button")) b.classList.toggle("on",+b.dataset.n===bounceBars);
   const secs=bounceBars*barSecs();
@@ -250,6 +277,9 @@ const act=(btn,label,fn)=>async()=>{ const msg=await busy(btn,label,fn);
   if(typeof msg==="string") flash(btn,msg); else closePanels(); };
 $("#bounceGo").onclick=act($("#bounceGo"),"Bouncing…",bounce);
 $("#kitSave").onclick=act($("#kitSave"),"Zipping…",exportKit);
+$("#patClear").onclick=e=>{ const b=e.currentTarget; twice(b,"Click again to clear all steps",()=>{ clearPattern(); closePanels(); }); };
 $("#kitLoad").onclick=()=>$("#kitFile").click();
 $("#kitFile").onchange=e=>{ const f=e.target.files[0]; e.target.value=""; if(!f) return;
   act($("#kitLoad"),"Loading…",()=>importKit(f))(); };
+
+restoreSession();                              // last script: everything it needs is defined

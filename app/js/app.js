@@ -61,7 +61,7 @@ function renderSide(){
   const folders=childFolders(curPath);
   for(const {name,n} of folders){
     const el=document.createElement("div"); el.className="cat";
-    el.innerHTML=`<span class="lbl"><span class="dot" style="background:${colorFor(domType(curPath,name))}"></span>${name}</span><span class="n">${n}</span>`;
+    el.innerHTML=`<span class="lbl"><span class="dot" style="background:${colorFor(domType(curPath,name))}"></span>${esc(name)}</span><span class="n">${n}</span>`;
     el.onclick=()=>{ curPath=[...curPath,name]; renderSide(); drawMap(); };
     side.appendChild(el);
   }
@@ -151,7 +151,16 @@ function spread(arr){ const a=arr.slice(); let s=1234567;
 // so memory stays bounded for big libraries.
 async function backgroundClassify(){
   const token=++bgToken; analyzing=true;
-  const todo=spread(items.filter(it=>!feat.has(it.path))), fitAt=Math.min(150,todo.length); let done=0;
+  // files analyzed on an earlier visit and unchanged since go straight onto the map
+  const list=items, lib=await loadLibrary(list);
+  if(token!==bgToken) return;
+  if(lib){
+    for(const it of list){ const e=lib.feats.get(it.path);
+      if(e && e[0]===it.file.size && e[1]===it.file.lastModified){ feat.set(it.path,e[2]); atype.set(it.path,classifyAudio(e[2])); } }
+    pcaModel=lib.model; refreshProjection(); drawMap(); renderSide();
+  }
+  const todo=spread(items.filter(it=>!feat.has(it.path))), fitAt=pcaModel?0:Math.min(150,todo.length);
+  let done=0, savedAt=performance.now();
   for(const it of todo){
     if(token!==bgToken) return;            // a new library was loaded — abandon this pass
     if(feat.has(it.path)) continue;
@@ -161,10 +170,13 @@ async function backgroundClassify(){
     }catch(_){}
     if(++done%40===0 || done===fitAt){ $("#prog").textContent=`scanning ${done}/${todo.length}…`;
       if(done>=fitAt){ refreshProjection(); drawMap(); }
-      renderSide(); await new Promise(r=>setTimeout(r,0)); }
+      renderSide(); await new Promise(r=>setTimeout(r,0));
+      if(token===bgToken && performance.now()-savedAt>15000){ await saveLibrary(); savedAt=performance.now(); } }
   }
+  if(token!==bgToken) return;
   analyzing=false; $("#prog").textContent="";
   refreshProjection(true); drawMap(); renderSide(); buildLegend();
+  if(todo.length) saveLibrary();
 }
 // Draws the CURRENT folder/search subset at their fixed global positions (no re-projection).
 function drawMap(){
@@ -265,12 +277,18 @@ function buildGrid(){
     const tr=tracks[t], row=document.createElement("div"); row.className="track";
     const col=tr.type?colorFor(tr.type):"#5ad1c4";   // track color follows its sample's sound
     row.style.setProperty("--tcol",col);
+    const used=()=>!!tr.item||pattern[t].some(Boolean);
     const slot=document.createElement("div"); slot.className="slot"+(t===activeTrack?" active":"");
     slot.innerHTML=`<span class="sw" style="background:${tr.type?colorFor(tr.type):'#333'}"></span>
-      <span class="tn ${tr.item?'has':''}">${tr.item?tr.item.name:'Track '+(t+1)+' — empty'}</span>
+      <span class="tn ${tr.item?'has':''}">${tr.item?esc(tr.item.name):'Track '+(t+1)+' — empty'}</span>
       <span class="ld" title="load / change sample">⇄</span>
-      <span class="m ${tr.fx.mute?'on':''}">M</span>`;
+      <span class="m ${tr.fx.mute?'on':''}">M</span>
+      <span class="x">×</span>`;
+    const showX=()=>{ const x=slot.querySelector(".x"); x.classList.toggle("off",!used());
+      x.title=used()?"clear this track (click twice)":"track is already empty"; };
+    showX();
     slot.onclick=ev=>{
+      if(ev.target.classList.contains("x")){ if(used()) twice(ev.target,"sure?",()=>clearTrack(t)); return; }
       if(ev.target.classList.contains("m")){ tr.fx.mute=!tr.fx.mute; ensureNodes(t); applyFX(t); buildGrid(); return; }
       if(ev.target.classList.contains("ld")){ enterAssign(t); return; }       // explicit load/change
       activeTrack=t;
@@ -281,26 +299,44 @@ function buildGrid(){
     // permanent per-track rotary knobs
     const kc=document.createElement("div"); kc.className="knobs";
     for(const p of KP) kc.appendChild(makeKnob(p, tr.fx[p.key], col,
-      val=>{ tr.fx[p.key]=val; ensureNodes(t); applyFX(t); }));
+      val=>{ tr.fx[p.key]=val; ensureNodes(t); applyFX(t); dirty(); }));
     row.appendChild(kc);
     const steps=document.createElement("div"); steps.className="steps";
     for(let s=0;s<NS;s++){ const c=document.createElement("div");
-      c.className="step"+(s%4===0&&s>0?" g":"")+(pattern[t][s]?" on":""); c.dataset.s=s;
-      c.onclick=()=>{ pattern[t][s]=!pattern[t][s]; c.classList.toggle("on",pattern[t][s]); };
+      c.className="step"+(s%4===0&&s>0?" g":""); c.dataset.s=s;
+      const show=()=>{ c.classList.toggle("on",pattern[t][s]); c.classList.toggle("acc",accents[t][s]); };
+      const toggle=()=>{ pattern[t][s]=!pattern[t][s]; accents[t][s]=false; show(); showX(); dirty(); };
+      const accent=()=>{ accents[t][s]=!(pattern[t][s]&&accents[t][s]); pattern[t][s]=true; show(); showX(); dirty(); };
+      c.onclick=e=>e.shiftKey?accent():toggle();
+      c.oncontextmenu=e=>{ e.preventDefault(); accent(); };
+      show();
       steps.appendChild(c); }
     row.appendChild(steps); wrap.appendChild(row);
   }
   $("#target").textContent="▸ Track "+(activeTrack+1);
+  dirty();
+}
+// destructive buttons: the first click asks, a second within 2 s does it
+function twice(el,ask,fn){
+  if(el.unask){ el.unask(); fn(); return; }
+  const old=el.innerHTML; el.classList.add("ask"); el.textContent=ask;
+  const timer=setTimeout(()=>el.unask(),2000);
+  el.unask=()=>{ clearTimeout(timer); el.unask=null; el.classList.remove("ask"); el.innerHTML=old; };
 }
 
 /* ---------- transport ---------- */
-let playing=false, curStep=0, nextTime=0, schedTimer=null; const queue=[];
+let playing=false, curStep=0, tick=0, nextTime=0, schedTimer=null; const queue=[];
 function bpm(){ return Math.max(40,Math.min(240,+$("#bpm").value||120)); }
+function swing(){ return Math.max(50,Math.min(75,+$("#swing").value||50)); }
+// Swing splits each pair of 16ths unevenly: at 50% they are equal, at 66% long-short like a
+// triplet. n counts 16ths since the start, so odd pattern lengths stay on the same grid.
+function swingDelay(n,stepDur){ return n%2 ? stepDur*(swing()/50-1) : 0; }
 function schedule(){ const ahead=0.12;
   while(nextTime<ac().currentTime+ahead){
-    for(let t=0;t<NT;t++) if(pattern[t][curStep]) triggerTrack(t,nextTime);
-    queue.push({step:curStep,time:nextTime});
-    nextTime+=(60/bpm())*0.25; curStep=(curStep+1)%NS; } }
+    const dur=(60/bpm())*0.25, at=nextTime+swingDelay(tick++,dur);
+    for(let t=0;t<NT;t++) if(pattern[t][curStep]) triggerTrack(t,at,accents[t][curStep]);
+    queue.push({step:curStep,time:at});
+    nextTime+=dur; curStep=(curStep+1)%NS; } }
 function playLoop(){ schedule(); const now=ac().currentTime; let st=-1;
   while(queue.length && queue[0].time<=now) st=queue.shift().step;
   if(st>=0){ $$(".step.play").forEach(e=>e.classList.remove("play"));
@@ -308,7 +344,7 @@ function playLoop(){ schedule(); const now=ac().currentTime; let st=-1;
   if(playing) requestAnimationFrame(playLoop); }
 $("#play").onclick=()=>{
   if(playing){ playing=false; clearInterval(schedTimer); $$(".step.play").forEach(e=>e.classList.remove("play")); $("#play").textContent="▶ Play"; return; }
-  ac().resume&&ac().resume(); playing=true; curStep=0; nextTime=ac().currentTime+0.06; queue.length=0;
+  ac().resume&&ac().resume(); playing=true; curStep=0; tick=0; nextTime=ac().currentTime+0.06; queue.length=0;
   schedTimer=setInterval(schedule,25); requestAnimationFrame(playLoop); $("#play").textContent="■ Stop";
 };
 
@@ -318,11 +354,14 @@ function setView(v){ view=v;
   $("#mapview").style.display=v==="map"?"flex":"none";
   $("#seqview").style.display=v==="seq"?"flex":"none";
   if(v==="map"){ $("#target").textContent="▸ Track "+(activeTrack+1); drawMap(); }
+  dirty();
 }
 $("#tMap").onclick=()=>{ assignMode=false; setView("map"); };
 $("#tSeq").onclick=()=>{ assignMode=false; setView("seq"); };
 $("#search").oninput=()=>drawMap();
-$("#master").oninput=()=>{ master().gain.value=(+$("#master").value)/100; };  // master volume (default 80)
+$("#master").oninput=()=>{ master().gain.value=(+$("#master").value)/100; dirty(); };  // master volume (default 80)
+$("#bpm").addEventListener("input",dirty);
+$("#swing").addEventListener("input",dirty);
 addEventListener("resize",()=>{ if(view==="map") drawMap(); });
 
 /* ---------- tap tempo ---------- */
@@ -333,10 +372,11 @@ $("#tap").onclick=()=>{
   if(tapTimes.length>=2){
     let sum=0; for(let i=1;i<tapTimes.length;i++) sum+=tapTimes[i]-tapTimes[i-1];
     const v=60000/(sum/(tapTimes.length-1));
-    $("#bpm").value=Math.max(40,Math.min(240,v)).toFixed(1);   // one decimal place
+    $("#bpm").value=Math.max(40,Math.min(240,v)).toFixed(1); dirty();   // one decimal place
   }
 };
 
 $("#fxpanel").innerHTML='<span class="ttl">Drum machine</span>'
-  +'<span class="fxhint">knobs: drag ↕ · double-click resets · scroll = fine — click a track name to load / swap its sample</span>';
+  +'<span class="fxhint">knobs: drag ↕ · double-click resets · scroll = fine — click a track name to load / swap its sample</span>'
+  +'<span id="saveState"></span>';
 buildGrid();

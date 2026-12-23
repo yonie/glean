@@ -8,11 +8,16 @@ async function getBuffer(it){
   const buf=await ac().decodeAudioData(ab.slice(0));
   bufCache.set(it.path,buf); return buf;
 }
+function analyze(it,buf){ if(feat.has(it.path)) return;
+  try{ const v=featuresFromBuffer(buf); feat.set(it.path,v); atype.set(it.path,classifyAudio(v)); }catch(_){} }
+let audAsked=0, audPlayed=0;
 async function audition(it){
-  selected=it;
-  $("#selname").innerHTML=`<b>${it.name}</b> &nbsp;·&nbsp; ${it.segs.slice(0,-1).join(" / ")}`;
+  const n=++audAsked; selected=it;
+  $("#selname").innerHTML=`<b>${esc(it.name)}</b> &nbsp;·&nbsp; ${esc(it.segs.slice(0,-1).join(" / "))}`;
   let buf; try{ buf=await getBuffer(it); }catch(_){ return; }
-  if(!feat.has(it.path)){ try{ const v=featuresFromBuffer(buf); feat.set(it.path,v); atype.set(it.path,classifyAudio(v)); }catch(_){} }
+  analyze(it,buf);
+  if(n<audPlayed) return;                    // a slow file must not play over a newer choice
+  audPlayed=n;
   if(auditionSrc){ try{auditionSrc.stop();}catch(_){} }
   const s=ac().createBufferSource(); s.buffer=buf; s.connect(master()); s.start(); auditionSrc=s;
   drawWave(buf);
@@ -40,11 +45,16 @@ function ensureNodes(t){
 function applyFX(t){ const tr=tracks[t]; if(!tr.nodes) return; const f=tr.fx, n=tr.nodes;
   n.filter.frequency.value=f.cut; n.filter.Q.value=f.q; n.low.gain.value=f.low;
   n.high.gain.value=f.high; n.pan.pan.value=f.pan; n.gain.gain.value=f.mute?0:f.vol; }
-function triggerTrack(t,when){ const tr=tracks[t]; if(!tr.buffer||tr.fx.mute) return;
+function triggerTrack(t,when,accent){ const tr=tracks[t]; if(!tr.buffer||tr.fx.mute) return;
   const n=ensureNodes(t); const s=ac().createBufferSource(); s.buffer=tr.buffer;
-  s.playbackRate.value=Math.pow(2,tr.fx.pitch/12); s.connect(n.filter); s.start(when||0); }
-async function assignToTrack(t,it){ let buf; try{ buf=await getBuffer(it); }catch(_){ return; }
-  if(!feat.has(it.path)){ try{ const v=featuresFromBuffer(buf); feat.set(it.path,v); atype.set(it.path,classifyAudio(v)); }catch(_){} }
+  s.playbackRate.value=Math.pow(2,tr.fx.pitch/12); hit(ac(),s,n.filter,accent); s.start(when||0); }
+// connect one hit to its track; an accented one goes through its own gain
+function hit(c,src,to,accent){ if(!accent){ src.connect(to); return; }
+  const g=c.createGain(); g.gain.value=ACCENT; src.connect(g); g.connect(to); }
+async function assignToTrack(t,it){ const n=++tracks[t].load; let buf; try{ buf=await getBuffer(it); }catch(_){ return; }
+  if(n!==tracks[t].load) return;             // something newer was put on this track meanwhile
+  analyze(it,buf);
   tracks[t].item=it; tracks[t].buffer=buf; tracks[t].type=audioType(it); buildGrid(); }
-function clearTrack(t){ tracks[t].item=null; tracks[t].buffer=null; tracks[t].type=null;
-  pattern[t].fill(false); buildGrid(); }
+// back to an empty track: no sample, no steps, knobs at their defaults
+function clearTrack(t){ tracks[t].load++; tracks[t].fx=FXDEF(); applyFX(t); tracks[t].item=null; tracks[t].buffer=null; tracks[t].type=null;
+  pattern[t].fill(false); accents[t].fill(false); buildGrid(); }
